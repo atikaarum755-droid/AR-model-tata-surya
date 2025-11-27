@@ -1,0 +1,296 @@
+import React, { useEffect, useRef, useState } from "react";
+
+// Export default React component to preview an AR Markerless Solar System
+// Requirements (install in your project):
+// npm install three
+// Optional for better gestures: npm install hammerjs
+// Notes:
+// - This component attempts to start a WebXR AR session for markerless placement (hit-test) when available.
+// - If WebXR AR / hit test is not available, it falls back to a "placement in world" mode where the 3D
+//   solar system is placed at a fixed distance from the camera and can be rotated/zoomed with controls.
+// - Planet geometry is generated procedurally (spheres + simple textures/colors). Replace with glTF models
+//   as desired by using GLTFLoader from three/examples/jsm/loaders/GLTFLoader.
+// - Styling uses Tailwind utility classes. Replace with your preferred CSS if not using Tailwind.
+
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
+
+export default function ARTataSurya() {
+  const mountRef = useRef(null);
+  const [status, setStatus] = useState("idle");
+  const [isARSupported, setIsARSupported] = useState(false);
+  const [placed, setPlaced] = useState(false);
+  const xrSessionRef = useRef(null);
+  const sceneRef = useRef();
+
+  useEffect(() => {
+    // Check for WebXR AR support
+    if (navigator.xr && navigator.xr.isSessionSupported) {
+      navigator.xr.isSessionSupported("immersive-ar").then((supported) => {
+        setIsARSupported(!!supported);
+      }).catch(() => setIsARSupported(false));
+    }
+
+    // Build three.js scene
+    const mount = mountRef.current;
+    const scene = new THREE.Scene();
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(70, mount.clientWidth / mount.clientHeight, 0.01, 1000);
+    camera.position.set(0, 1.6, 3);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(mount.clientWidth, mount.clientHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.xr.enabled = true; // enable XR when available
+
+    mount.appendChild(renderer.domElement);
+
+    // Lights
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+    hemi.position.set(0, 50, 0);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(5, 10, 7.5);
+    scene.add(dir);
+
+    // Create a simple solar system group (procedural)
+    const solarGroup = new THREE.Group();
+    solarGroup.name = "solarGroup";
+
+    const sunGeo = new THREE.SphereGeometry(0.5, 32, 32);
+    const sunMat = new THREE.MeshStandardMaterial({ emissive: new THREE.Color(0xffcc33), emissiveIntensity: 1.2 });
+    const sun = new THREE.Mesh(sunGeo, sunMat);
+    sun.name = "Sun";
+    solarGroup.add(sun);
+
+    // Planets data (scale and distance are simplified for visualization)
+    const planets = [
+      { name: "Merkurius", size: 0.05, distance: 0.8, color: 0xb5b5b5, speed: 0.04 },
+      { name: "Venus", size: 0.09, distance: 1.0, color: 0xf7d5a3, speed: 0.03 },
+      { name: "Bumi", size: 0.1, distance: 1.3, color: 0x2a77ff, speed: 0.02 },
+      { name: "Mars", size: 0.06, distance: 1.6, color: 0xff6f4d, speed: 0.018 },
+      { name: "Jupiter", size: 0.28, distance: 2.4, color: 0xd9a86f, speed: 0.01 },
+      { name: "Saturnus", size: 0.22, distance: 3.1, color: 0xe6d5b0, speed: 0.008 },
+      { name: "Uranus", size: 0.14, distance: 3.8, color: 0xade7f7, speed: 0.006 },
+      { name: "Neptunus", size: 0.13, distance: 4.4, color: 0x5577ff, speed: 0.005 }
+    ];
+
+    const planetMeshes = [];
+
+    planets.forEach((p) => {
+      const g = new THREE.SphereGeometry(p.size, 24, 24);
+      const m = new THREE.MeshStandardMaterial({ color: p.color });
+      const mesh = new THREE.Mesh(g, m);
+      mesh.position.set(p.distance, 0, 0);
+      mesh.userData = { ...p, angle: Math.random() * Math.PI * 2 };
+      solarGroup.add(mesh);
+      planetMeshes.push(mesh);
+
+      // Create orbit helper (thin ring)
+      const ringGeo = new THREE.RingGeometry(p.distance - 0.002, p.distance + 0.002, 64);
+      const ringMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.15 });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      solarGroup.add(ring);
+    });
+
+    // Axes helper for debugging (hidden by default)
+    // const axes = new THREE.AxesHelper(2);
+    // scene.add(axes);
+
+    scene.add(solarGroup);
+
+    // OrbitControls for fallback / preview mode
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.2, 0);
+    controls.update();
+
+    // Simple ground reticle for placement preview
+    const reticleGeo = new THREE.RingGeometry(0.07, 0.09, 32);
+    const reticleMat = new THREE.MeshBasicMaterial({ color: 0x00ff00, opacity: 0.85, transparent: true });
+    const reticle = new THREE.Mesh(reticleGeo, reticleMat);
+    reticle.rotation.x = -Math.PI / 2;
+    reticle.visible = false;
+    scene.add(reticle);
+
+    // Animation loop
+    let clock = new THREE.Clock();
+    let rafId;
+
+    function animate() {
+      const dt = clock.getDelta();
+      // rotate planets around sun
+      planetMeshes.forEach((mesh) => {
+        const speed = mesh.userData.speed;
+        mesh.userData.angle += speed * dt * 10; // scaled for visible motion
+        const r = mesh.userData.distance;
+        mesh.position.x = Math.cos(mesh.userData.angle) * r;
+        mesh.position.z = Math.sin(mesh.userData.angle) * r;
+      });
+
+      // gentle sun rotation
+      sun.rotation.y += 0.01;
+
+      renderer.render(scene, camera);
+      rafId = renderer.setAnimationLoop ? renderer.setAnimationLoop(animate) : requestAnimationFrame(animate);
+    }
+    animate();
+
+    // Handle resize
+    function onResize() {
+      camera.aspect = mount.clientWidth / mount.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(mount.clientWidth, mount.clientHeight);
+    }
+    window.addEventListener("resize", onResize);
+
+    // Cleanup
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (rafId) {
+        if (renderer.setAnimationLoop) renderer.setAnimationLoop(null);
+        else cancelAnimationFrame(rafId);
+      }
+      controls.dispose();
+      renderer.dispose();
+      mount.removeChild(renderer.domElement);
+    };
+  }, []);
+
+  // Attempt to start immersive AR session and perform a hit-test for markerless placement
+  async function startAR() {
+    setStatus("starting-ar");
+    if (!navigator.xr) {
+      setStatus("no-xr");
+      return;
+    }
+    try {
+      const session = await navigator.xr.requestSession("immersive-ar", { requiredFeatures: ["hit-test", "local-floor"], optionalFeatures: ["dom-overlay"], domOverlay: { root: document.body } });
+      xrSessionRef.current = session;
+      setStatus("ar-session-started");
+
+      // If the browser provides an XRWebGLLayer and hit test source, set up renderer to use session
+      const mount = mountRef.current;
+      const rendererCanvas = mount.querySelector("canvas");
+      const gl = rendererCanvas.getContext("webgl", { xrCompatible: true });
+
+      // Create XRWebGLLayer
+      await gl.makeXRCompatible?.();
+      const xrGlLayer = new XRWebGLLayer(session, gl);
+      session.updateRenderState({ baseLayer: xrGlLayer });
+
+      const referenceSpace = await session.requestReferenceSpace("local-floor");
+      const viewerSpace = await session.requestReferenceSpace("viewer");
+
+      // Request hit test source
+      const hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+
+      // Set up render loop for AR
+      const onXRFrame = (time, frame) => {
+        const pose = frame.getViewerPose(referenceSpace);
+        if (pose) {
+          const hitTestResults = frame.getHitTestResults(hitTestSource);
+          if (hitTestResults.length > 0 && !placed) {
+            const hit = hitTestResults[0];
+            const hitPose = hit.getPose(referenceSpace);
+            // Show reticle by placing a marker in the three.js scene
+            const scene = sceneRef.current;
+            const reticle = scene.getObjectByName("reticle") || scene.getObjectByProperty("type", "Mesh");
+            // Instead of manipulating directly here (three.js context separate), we'll set placed true so user can press "Place" button
+            // For a production app, you'd convert hitPose.transform.position to three.js coordinates and show a reticle there.
+            setStatus("hit-detected");
+          } else {
+            setStatus("searching-surface");
+          }
+        }
+        session.requestAnimationFrame(onXRFrame);
+      };
+
+      session.requestAnimationFrame(onXRFrame);
+
+      session.addEventListener("end", () => {
+        xrSessionRef.current = null;
+        setStatus("idle");
+      });
+
+      setStatus("ar-ready");
+    } catch (e) {
+      console.error(e);
+      setStatus("ar-error");
+    }
+  }
+
+  function placeInScene() {
+    // Simple markerless placement fallback: move the solarGroup in front of camera in three.js scene
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const solar = scene.getObjectByName("solarGroup");
+    if (!solar) return;
+    // place 1.5 meters in front of camera
+    solar.position.set(0, 0, -1.5);
+    // rotate so top aligns with device
+    solar.rotation.set(0, 0, 0);
+    setPlaced(true);
+    setStatus("placed");
+  }
+
+  function resetPlacement() {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const solar = scene.getObjectByName("solarGroup");
+    if (!solar) return;
+    solar.position.set(0, 0, 0);
+    setPlaced(false);
+    setStatus("idle");
+  }
+
+  return (
+    <div className="w-full h-screen bg-gradient-to-b from-slate-900 to-black text-white flex flex-col">
+      <header className="p-4 flex items-center justify-between">
+        <h1 className="text-xl font-semibold">AR Markerless: Model Tata Surya</h1>
+        <div className="text-sm opacity-80">Mode: {isARSupported ? "WebXR AR tersedia" : "Fallback (non-AR)"}</div>
+      </header>
+
+      <main className="flex-1 relative">
+        <div ref={mountRef} className="w-full h-full" />
+
+        <div className="absolute left-4 bottom-6 flex flex-col gap-3">
+          {!placed && (
+            <>
+              <button
+                onClick={isARSupported ? startAR : placeInScene}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg shadow-lg text-white font-medium"
+              >
+                {isARSupported ? "Mulai AR & Deteksi Permukaan" : "Tempatkan Tata Surya (Fallback)"}
+              </button>
+              <p className="text-sm opacity-80 w-64">{status === 'idle' ? 'Tekan tombol untuk menempatkan model secara markerless.' : status}</p>
+            </>
+          )}
+
+          {placed && (
+            <>
+              <button onClick={resetPlacement} className="px-4 py-2 bg-red-600 hover:bg-red-500 rounded-lg shadow-lg text-white font-medium">Reset Penempatan</button>
+              <button onClick={() => setStatus('info')} className="px-4 py-2 bg-amber-600 hover:bg-amber-500 rounded-lg shadow-lg text-white font-medium">Info Planet</button>
+            </>
+          )}
+        </div>
+
+        <div className="absolute right-4 top-20 w-72 p-3 bg-black/60 rounded-lg backdrop-blur-sm text-sm">
+          <strong>Kontrol</strong>
+          <ul className="mt-2 list-disc ml-5 opacity-90">
+            <li>Mode AR: gunakan kamera perangkat (jika didukung)</li>
+            <li>Fallback: putar / zoom dengan dua jari atau mouse</li>
+            <li>Tekan "Tempatkan" untuk meletakkan tata surya markerless</li>
+          </ul>
+        </div>
+      </main>
+
+      <footer className="p-4 text-xs text-center opacity-80">Catatan: Dukungan AR tergantung pada browser & perangkat (Chrome Android terbaru / Safari iOS experimental). Ganti material planet dengan tekstur nyata untuk hasil visual lebih baik.</footer>
+    </div>
+  );
+}
+
+
+ 
